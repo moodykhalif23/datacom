@@ -193,6 +193,24 @@ Twelve files convert to the same bytes with the old reader and the new one. They
 
 One hand-made file claims 500 million rows in 16 KB. It stops at `-limit 10` in 0.01 s holding 12 MB, and its first three million rows stream out in 1.6 s at 21 MB. Of 65 mistakes planted in the new code the tests catch 59, and the six they miss change no row. Files saved by Excel or exported from Google Sheets were not tried.
 
+### v0.3.1, plugged in (2026-12-31)
+
+The README quotes this table. It is the released v0.3.1 binary on the same laptop, on mains power, with a pause before each run to let the processor cool to about 60 °C. Times and CPU are the middle of three runs and memory is the largest.
+
+| command | time | CPU | peak memory |
+|---|---:|---:|---:|
+| `clean -text text`, 241,787 articles | 1.7 s | 11.4 s | 103 MB |
+| `clean -text text -quality default` | 2.0 s | 14.2 s | 135 MB |
+| `clean -text text -near-dupes 0.8` | 2.2 s | 16.2 s | 456 MB |
+| all three, `-dedupe` and `-redact all` | 2.8 s | 21.0 s | 470 MB |
+| `clean -snake`, the million-row CSV | 0.76 s | 3.5 s | 46 MB |
+| `clean -snake`, the million rows as `.xlsx` | 1.7 s | 11.1 s | 27 MB |
+| `clean -snake`, 200,000 rows as `.xlsx` | 0.38 s | 2.3 s | 27 MB |
+
+Heat matters on this laptop. Run back to back, with the processor at about 90 °C, the four article rows took 2.0, 2.8, 3.1 and 4.1 s. ftfy and datasketch were timed in that same warm session and managed 2.0 MB of text per CPU second each. datacom's CPU time there works out at 19 MB for `-text` and 11 MB with near-duplicates, so those are the figures to compare.
+
+pandas loaded the 200,000-row `.xlsx` in 26.1, 27.1 and 28.1 s, and in about 29 s in the warm session. This is `read_excel` alone, where the 55.1 s above also wrote a CSV. On battery the same load took 42 to 50 s.
+
 ### 10M rows (1.2 GB messy, 1.2 GB clean), earlier build, datacom only
 
 | operation | datacom | datacom, normalization on |

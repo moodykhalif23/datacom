@@ -33,12 +33,12 @@ How long it takes on 241,787 Simple English Wikipedia articles, 301 MB of JSON L
 
 | `datacom clean` with | time |
 |---|---:|
-| `-text` | 3.4 s |
-| `-text -quality default` | 4.3 s |
-| `-text -near-dupes 0.8` | 4.0 s |
-| all three, `-dedupe` and `-redact all` | 5.8 s |
+| `-text` | 1.7 s |
+| `-text -quality default` | 2.0 s |
+| `-text -near-dupes 0.8` | 2.2 s |
+| all three, `-dedupe` and `-redact all` | 2.8 s |
 
-For each second of CPU, `-text` gets through 13 MB of articles. ftfy's `fix_text` got through 1.3 MB on the same machine. With near-duplicates on, datacom manages 9.6 MB and datasketch's MinHash LSH 1.3 MB. The jobs overlap without being the same, and [docs/benchmarks.md](docs/benchmarks.md) says where they differ. `tools/bench-text.sh` runs it again on your machine.
+For each second of CPU, `-text` gets through 19 MB of articles. ftfy's `fix_text` got through 2.0 MB on the same machine. With near-duplicates on, datacom manages 11 MB and datasketch's MinHash LSH 2.0 MB. The jobs overlap without being the same, and [docs/benchmarks.md](docs/benchmarks.md) says where they differ. `tools/bench-text.sh` runs it again on your machine.
 
 ## CSV, Excel and other exports
 
@@ -52,7 +52,7 @@ datacom clean export.xlsx -snake -dedupe -fold-case -phone 254 -monitor -o clean
 
 That one command tidies the headers, reads `"1,250.00"`, `KES 3400` and `(500)` as numbers, settles mixed date formats into one, empties `NULL` and `n/a`, and drops rows that repeat. `-monitor` lists what it changed and the values it left alone. It takes CSV, TSV, Excel, OpenDocument, JSON, XML, Parquet and Avro, from a file, a pipe or a URL. In Python the same run is `datacom.clean("export.xlsx", "clean.csv", snake=True, dedupe=True, fold_case=True, phone=254)`.
 
-A million messy rows of CSV, 113 MB, clean in 1.2 s holding 42 MB. The same rows as one Excel sheet take 3.3 s and 27 MB, and 200,000 of them take 0.9 s, where pandas with openpyxl needs 55 s to load them. qsv and DuckDB parse plain CSV faster than datacom does, and neither cleans it in one command. [docs/benchmarks.md](docs/benchmarks.md) has every table.
+A million messy rows of CSV, 113 MB, clean in 0.8 s holding 46 MB. The same rows as one Excel sheet take 1.7 s and 27 MB, and 200,000 of them take 0.4 s, where pandas with openpyxl needs 27 s to load them. qsv and DuckDB parse plain CSV faster than datacom does, and neither cleans it in one command. [docs/benchmarks.md](docs/benchmarks.md) has every table.
 
 ## Documentation
 
