@@ -2,6 +2,8 @@
 
 <p align="center">A small, fast tool that cleans messy data files: text corpora for LLM training, and CSV and Excel exports for everything else. One binary, from Python or the shell.</p>
 
+https://github.com/user-attachments/assets/7800743f-5967-4bff-aba5-f874c6a7c7f7
+
 ## Training text
 
 ```sh
