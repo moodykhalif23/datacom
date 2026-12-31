@@ -13,13 +13,13 @@ ships five binaries and `SHA256SUMS`.
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-That proves the file is the one that was published. The v0.3.0 binaries were
+That proves the file is the one that was published. The v0.3.1 binaries were
 built on the maintainer's machine, so they have no signed attestation from
 GitHub and `gh attestation verify` fails on them. If no one's laptop may be in
 the chain, build the tag yourself:
 
 ```sh
-GOTOOLCHAIN=go1.27.5 go install github.com/moodykhalif23/datacom@v0.3.0
+GOTOOLCHAIN=go1.27.5 go install github.com/moodykhalif23/datacom@v0.3.1
 ```
 
 Pin the version in scripts and never run an untagged build in production.
@@ -47,7 +47,7 @@ indented here; in the file it is one line:
 ```json
 {
   "time": "2026-11-07T17:20:23+03:00",
-  "version": "datacom v0.3.0 (go1.27.5, linux/amd64)",
+  "version": "datacom v0.3.1 (go1.27.5, linux/amd64)",
   "command": [
     "clean",
     "messy.csv",

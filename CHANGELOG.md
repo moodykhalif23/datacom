@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.3.1
 
 - Fixed: in `datacom ui` the Download button ran off the right edge of narrower windows, and of any window when the file name was long. It now drops to its own line, and a name too long for that line is shortened on the button.
 
