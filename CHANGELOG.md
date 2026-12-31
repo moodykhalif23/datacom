@@ -19,7 +19,7 @@
 - An `.ods` with no sheet in it now says `not an OpenDocument spreadsheet: content.xml holds no sheet`. It used to say `sheet "" not found (spreadsheet has 0 sheets: )`.
 - CSV and TSV are parsed by datacom's own parser, on one core as on many, and encoding/csv is now only the reference the tests compare it with. Rows are the same. On the million-row messy file `query -agg count` went from 0.59 s to 0.51 s and `clean -snake` from 0.80 s to 0.76 s, with 14 to 26 percent less CPU time and 5 MB more memory. On one core the two are level, 2.65 s and 2.70 s for `clean`, and the WebAssembly build is level as well.
 - `tools/bench-text.sh` downloads the Wikipedia dump and reruns the documents table in `docs/benchmarks.md`. It times ftfy and datasketch too when Python can import them.
-- Built with Go 1.27.5 and golang.org/x/text 0.41.0. The v0.2.0 files came from Go 1.25.0, whose networking and TLS packages have since had security fixes. `go.mod` now names the newer toolchain, so a build from source gets it too.
+- Built with Go 1.27.5 and golang.org/x/text 0.41.0. The v0.2.0 files came from Go 1.25.0, whose networking and TLS packages have since had security fixes. `go.mod` names the newer toolchain, which a build from a clone picks up. `go install` uses the Go you have, so bring that up to date first.
 - Apart from `-near-dupes`, the JSON fix, the stylesheet inside an `.xlsx` and the Excel and OpenDocument cells listed above, output is byte for byte what v0.2.0 writes, and a broken NDJSON line stops the run with the same error as before.
 
 ## v0.2.0

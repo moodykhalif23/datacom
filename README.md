@@ -83,7 +83,6 @@ A million messy rows of CSV, 113 MB, clean in 1.2 s holding 42 MB. The same rows
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing                          # must print OK
 chmod +x datacom-*-linux-amd64 && mv datacom-*-linux-amd64 ~/.local/bin/datacom
-gh attestation verify ~/.local/bin/datacom --owner moodykhalif23  # optional: proves GitHub built it from this repo
 ```
 
 On Windows, download the `.exe`, rename it to `datacom.exe` and put it in a folder on your PATH. On macOS use the `darwin-arm64` file for Apple silicon.
@@ -98,6 +97,8 @@ export PATH="$PATH:$(go env GOPATH)/bin"   # go install puts binaries here and n
 # or
 git clone https://github.com/moodykhalif23/datacom && cd datacom && go build -o datacom .
 ```
+
+`go install` builds with the Go you have, and older ones have known security flaws in their networking code. Update Go first, or put `GOTOOLCHAIN=go1.27.5` in front of the command. A build from a clone fetches that version by itself.
 
 ## Point-and-click
 

@@ -7,20 +7,23 @@ already produces the evidence; this page says how to keep it.
 ## 1. Install a binary you can prove
 
 Each release on the [releases page](https://github.com/moodykhalif23/datacom/releases)
-ships five binaries, `SHA256SUMS`, and a signed build-provenance attestation
-that GitHub Actions generated from the tagged commit.
+ships five binaries and `SHA256SUMS`.
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify datacom-v0.1.0-beta.2-linux-amd64 --owner moodykhalif23
 ```
 
-The first line proves the file is the one that was published. The second
-proves GitHub built it from this repository at that tag, so no one's laptop
-was in the chain. Building from source at a tag is equally defensible:
-`go install github.com/moodykhalif23/datacom@v0.1.0-beta.2`. Pin the version
-in scripts, never run an untagged build in production, and note that
-`datacom version` prints what is installed and every run log records it.
+That proves the file is the one that was published. The v0.3.0 binaries were
+built on the maintainer's machine, so they have no signed attestation from
+GitHub and `gh attestation verify` fails on them. If no one's laptop may be in
+the chain, build the tag yourself:
+
+```sh
+GOTOOLCHAIN=go1.27.5 go install github.com/moodykhalif23/datacom@v0.3.0
+```
+
+Pin the version in scripts and never run an untagged build in production.
+`datacom version` prints what is installed, and every run log records it.
 
 ## 2. Keep the raw input
 
@@ -44,7 +47,7 @@ indented here; in the file it is one line:
 ```json
 {
   "time": "2026-11-07T17:20:23+03:00",
-  "version": "datacom v0.1.0-beta.1.0.20261107135004-16dc1e62622d+dirty (go1.25.0, linux/amd64)",
+  "version": "datacom v0.3.0 (go1.27.5, linux/amd64)",
   "command": [
     "clean",
     "messy.csv",
