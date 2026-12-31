@@ -1,8 +1,9 @@
 # Launch notes
 
-Drafts for the morning 0.3.0 goes out. datacom has two kinds of user now, and
-each gets posts of its own: people who build training sets for language
-models, and people who clean CSV and Excel exports.
+v0.3.1 is the version to post. It has been on PyPI, GitHub, Hugging Face and
+Kaggle since 31 December 2026. datacom has two kinds of user, and each gets
+posts of its own: people who build training sets for language models, and
+people who clean CSV and Excel exports.
 
 Numbers in brackets were measured on 16 December. Swap in whatever
 `docs/benchmarks.md` says on the day.
@@ -17,24 +18,27 @@ Before posting, in this order:
    the tables into `docs/benchmarks.md`. Their numbers there date from
    November, and none of the four is on this laptop any more. The download
    lines are at the foot of that page.
-3. Rename `## Unreleased` in `CHANGELOG.md` to `## v0.3.0` and commit. Then
-   `git tag v0.3.0 && git push origin main v0.3.0`. The release workflow runs
-   the race tests and govulncheck, builds the five binaries, attests
-   provenance, publishes the release with `SHA256SUMS` and uploads the wheels
-   to PyPI.
-4. Wait until `pip install datacom==0.3.0` works in a clean venv. The first
-   example in the README calls `datacom.rows`, which 0.2.0 does not have.
-5. Republish the Space: `python3 tools/web.py 0.3.0 && python3 tools/space.py
-   datacom dist/web`.
-6. Import `examples/kaggle/datacom-demo.ipynb` into the Kaggle notebook again
-   so it installs 0.3.0.
+3. Make the video, the README and these posts give the same numbers. The
+   video has 241,787 articles in about 3 s, and 200,000 Excel rows in 0.5 s
+   where pandas needs 27 s to load them. The README still says 5.8 s, 0.9 s
+   and 55 s. That 55 s was a single run on a warm laptop and included writing
+   a CSV; three runs on 31 December loaded the same rows in 26 to 28 s, so
+   use the lower figure.
+4. Write the Hacker News post yourself. Its guidelines now say not to post
+   generated or AI-edited text, so treat the Show HN draft below as a list of
+   facts and leave its sentences here.
+5. Change the repository's About line to the README's first sentence and set
+   the topics: `data-cleaning`, `csv`, `excel`, `parquet`, `llm`,
+   `training-data`, `deduplication`, `pii`, `python`, `golang`. Both were
+   empty on 31 December, and the trending page lists a repository by its
+   About line.
+6. Enable Discussions, and put `good first issue` on three real issues.
 7. Record the demo again if the output changed: `vhs docs/demo.tape`, then
    commit `docs/demo.gif`.
-8. Change the repository's About line to the README's first sentence and set
-   the topics: `data-cleaning`, `csv`, `excel`, `parquet`, `llm`,
-   `training-data`, `deduplication`, `pii`, `python`, `golang`. The trending
-   page lists a repository by its About line.
-9. Enable Discussions, and put `good first issue` on three real issues.
+8. Upload the video, as described in the next section, and put its links in
+   the posts.
+9. Read the rules of each subreddit on the day. Some allow your own projects
+   only on certain days or in certain threads.
 10. Post everything inside one hour. Trending counts the stars a repository
     gained that day, so posts a week apart do not add up.
 
@@ -42,9 +46,82 @@ Hacker News gets one Show HN, so pick one. The training-text one is below.
 The export text under r/dataengineering is the other, and it works as the
 Show HN if you would rather lead with CSV and Excel.
 
+## Video
+
+The files are kept outside this repository, because an MP4 in git stays in
+every clone for good.
+
+| file | shape | length | goes to |
+|---|---|---:|---|
+| `datacom-short.mp4` | 1080x1920 | 1:08 | TikTok and YouTube Shorts |
+| `datacom-walkthrough.mp4` | 1920x1080 | 5:11 | YouTube, with `thumbnail.png` |
+| `datacom-github.mp4` | 1920x1080 | 5:11 | the README; under GitHub's 10 MB limit |
+| `datacom-vertical.mp4` | 1080x1920 | 5:11 | TikTok, once the short one has found viewers |
+
+**YouTube.** In YouTube Studio, choose Create, then Upload videos.
+
+- Title: `Clean messy CSV and Excel files in one command (datacom walkthrough)`
+- Description:
+
+  > datacom cleans messy data files in one command, from the terminal, from
+  > Python or in your browser. Free and open source.
+  >
+  > Install: pip install datacom  
+  > Code: https://github.com/moodykhalif23/datacom  
+  > Try it in your browser: https://huggingface.co/spaces/CastroFid2/datacom  
+  > Notebook: https://www.kaggle.com/code/blankocp/clean-messy-data-with-datacom  
+  > Website: https://datacom-site.vercel.app
+  >
+  > 0:00 What datacom is  
+  > 0:10 The problem  
+  > 0:21 What it does  
+  > 0:44 How it works  
+  > 1:05 How fast  
+  > 1:22 Install  
+  > 1:39 In the terminal  
+  > 2:08 Before and after  
+  > 2:24 In the terminal  
+  > 3:03 Text for AI training  
+  > 3:35 As a Python library  
+  > 4:12 In your browser  
+  > 4:45 Where to find it
+
+- Upload `thumbnail.png`. A custom thumbnail needs a verified account.
+- Then upload `datacom-short.mp4` as well. YouTube files a vertical video of
+  up to three minutes as a Short by itself. Set the walkthrough as its related
+  video, so people who liked the minute can find the five.
+
+**TikTok.** Upload from a computer at tiktok.com. The buttons and the caption
+sit on top of the picture, and the slides leave room for a caption of one line.
+
+- Caption: `One command for a messy spreadsheet #python #excel #dataanalysis`
+- Turn on the AI-generated content label. TikTok asks for it on realistic
+  audio, and the narrator is a computer voice.
+- Links in a caption cannot be tapped. Put the GitHub address in the profile.
+
+**GitHub.** Open `README.md` on github.com, press the pencil and drag
+`datacom-github.mp4` in under the first paragraph. GitHub uploads it and
+leaves a link on a line of its own, which shows as a player once committed.
+
+**Getting it seen.** Nobody can promise that a video spreads. These help:
+
+- Lead with the short one. TikTok says that watching to the end is one of its
+  stronger signals, and far more people finish one minute than five.
+- Give each clip one claim. After the first, cut one on speed, one on the
+  before and after, and one on masking personal data. Post them a few days
+  apart and make more of whichever holds people longest.
+- The short video ends by asking which files datacom gets wrong. Answer every
+  file people send with a clip of datacom cleaning it, and fix what it cannot
+  do. Ask for made-up or public files, never private ones.
+- Look at where viewers leave. If most go in the first three seconds, change
+  the opening and keep the rest.
+- Never ask for upvotes or stars on Hacker News or Reddit. Hacker News bans it.
+
 ## Training text
 
 ### Show HN
+
+Facts to write from, in your own words (step 4).
 
 Title (80 characters max):
 
