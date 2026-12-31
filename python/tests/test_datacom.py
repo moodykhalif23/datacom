@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 
 import datacom
@@ -49,6 +50,40 @@ class DatacomTest(unittest.TestCase):
         rows = [json.loads(line) for line in out.read_text().splitlines()]
         self.assertEqual(m["rows_out"], len(rows))
         self.assertTrue(rows and all(set(r) == {"customer_name", "amount_kes"} for r in rows))
+
+    def test_rows(self):
+        got = list(datacom.rows(SAMPLE, snake=True, dedupe=True))
+        self.assertEqual(len(got), 7)
+        self.assertIn("customer_name", got[0])
+        early = datacom.rows(SAMPLE, snake=True)
+        self.assertEqual(next(early), got[0])
+        early.close()
+        with self.assertRaises(datacom.DatacomError) as cm:
+            list(datacom.rows(SAMPLE, command="query", select="zzz"))
+        self.assertIn('"zzz"', str(cm.exception))
+
+    def test_clean_dataset(self):
+        try:
+            import datasets
+        except ImportError:
+            self.skipTest("datasets is not installed")
+        doc = "The quick brown fox jumps over the lazy dog on a cold morning."
+        ds = datasets.Dataset.from_dict({"id": [1, 2, 3], "text": [doc, doc.upper(), "Nothing here is like the other two rows at all."]})
+        out = datacom.clean_dataset(ds, text="text", near_dupes=0.8)
+        self.assertEqual([r["id"] for r in out], [1, 3])
+        self.assertEqual(out[0]["text"], doc)
+
+    def test_xlsx_opens_in_openpyxl(self):
+        try:
+            import openpyxl
+        except ImportError:
+            self.skipTest("openpyxl is not installed")
+        out = self.tmp / "clean.xlsx"
+        datacom.clean(SAMPLE, out, snake=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            row = [c.value for c in openpyxl.load_workbook(out).active[2]]
+        self.assertEqual(row[:4], [1001, "Acme Ltd", "Nairobi", 1250])
 
     def test_errors(self):
         with self.assertRaises(datacom.DatacomError) as cm:

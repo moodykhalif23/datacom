@@ -70,7 +70,7 @@ func ordered[T any](in *Table, head []Row, f func(Row) T, emit func(Row, T) bool
 	go func() {
 		defer close(queue)
 		defer close(work)
-		b := &batch{done: make(chan struct{})}
+		b := &batch{rows: make([]Row, 0, batchRows), done: make(chan struct{})}
 		timer := time.NewTimer(time.Hour)
 		timer.Stop()
 		hand := func() bool {
@@ -78,7 +78,7 @@ func ordered[T any](in *Table, head []Row, f func(Row) T, emit func(Row, T) bool
 			if !offer(ctx, work, b) || !offer(ctx, queue, b) {
 				return false
 			}
-			b = &batch{done: make(chan struct{})}
+			b = &batch{rows: make([]Row, 0, batchRows), done: make(chan struct{})}
 			return true
 		}
 		add := func(r Row) bool {
@@ -93,6 +93,21 @@ func ordered[T any](in *Table, head []Row, f func(Row) T, emit func(Row, T) bool
 			}
 		}
 		for {
+			// a receive on its own is several times cheaper than one that also watches the timer and ctx
+			select {
+			case r, ok := <-in.Rows:
+				if !ok {
+					if len(b.rows) > 0 {
+						hand()
+					}
+					return
+				}
+				if !add(r) {
+					return
+				}
+				continue
+			default:
+			}
 			select {
 			case r, ok := <-in.Rows:
 				if !ok {

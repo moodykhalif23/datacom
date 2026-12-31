@@ -25,7 +25,7 @@ jobs:
         run: GOOS=js GOARCH=wasm go vet . && python3 tools/web.py 0.0.0-dev
       - name: fuzz smoke
         run: |
-          for f in FuzzReadCSV FuzzCSVSplit FuzzReadJSON FuzzValues FuzzRedactText FuzzCleanText; do
+          for f in FuzzReadCSV FuzzCSVSplit FuzzReadJSON FuzzJSONSplit FuzzSheetRows FuzzODSRows FuzzValues FuzzRedactText FuzzCleanText; do
             go test ./pipeline/ -run '^$' -fuzz="^$f\$" -fuzztime=15s
           done
       - name: known vulnerabilities

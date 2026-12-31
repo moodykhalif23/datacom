@@ -43,7 +43,7 @@ func (t *trickle) Read(p []byte) (int, error) {
 
 func splitCSV(t *testing.T, s string, comma rune, trim bool, step int) []Row {
 	t.Helper()
-	src := &csvPieces{r: &trickle{s, step}, s: csvSplit{comma: byte(comma), trim: trim}}
+	src := &pieces{r: &trickle{s, step}, s: &csvSplit{comma: byte(comma), trim: trim}}
 	var rows []Row
 	for {
 		b, err := src.next(1)
@@ -85,6 +85,7 @@ func TestCSVSplit(t *testing.T) {
 		"a,b\n\n\n1,2\n", "   \n\"\"\n", "\"\"\"\",\"\n\"\n",
 		"\uFEFF\"h\",x\n1,2\n", "a\r", "\"a\"\r", "\"a\"\r\n",
 		"x,\"\xff\xfe\",y\n\xe2\x80\n",
+		"\"a\r\nb\r\r\nc\",d\r\n", "x,\"open\r\nstill\r", "a,b\r\r\n\r\n \r\n,\r",
 	} {
 		checkSplit(t, s)
 	}

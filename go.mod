@@ -2,10 +2,12 @@ module github.com/moodykhalif23/datacom
 
 go 1.25.0
 
+toolchain go1.27.5
+
 require (
 	github.com/klauspost/compress v1.20.2
 	github.com/parquet-go/parquet-go v0.32.0
-	golang.org/x/text v0.40.0
+	golang.org/x/text v0.41.0
 )
 
 require (

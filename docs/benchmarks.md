@@ -103,6 +103,96 @@ single gzip stream alone takes about 10 s there, which is now the floor.
 | `clean -snake -dedupe -f csv` | 20.6 s | 13.3 s |
 | `clean -snake -f csv`, peak memory | 22 MB | 35 MB |
 
+### Documents: 241,787 Wikipedia articles (2026-12-16)
+
+The tables above use transaction rows. This one uses documents: the 20231101 Simple English Wikipedia dump from the Hugging Face Hub, 241,787 articles, 157 MB as Parquet and 301 MB as NDJSON with 269 MB of it article text. Same laptop, medians of three runs, old and new builds run in turn. It was on battery that day with a browser open, and both columns are slower for it, so read the ratios, not the last digit. `tools/bench-text.sh` downloads the dump and reruns the `now` column on your machine. It times ftfy and datasketch as well when Python can import them.
+
+| command | v0.2.0 | now | CPU, v0.2.0 | CPU, now |
+|---|---:|---:|---:|---:|
+| `convert` NDJSON to NDJSON | 4.4 s | 1.6 s | 6.8 s | 9.0 s |
+| `clean -text text` | 8.2 s | 3.4 s | 33.9 s | 20.9 s |
+| `clean -text text -quality default` | 8.8 s | 4.3 s | 43.1 s | 26.3 s |
+| `clean -text text -redact all` | 8.4 s | 4.2 s | 44.6 s | 27.8 s |
+| `clean -text text -near-dupes 0.8` | 9.8 s | 4.0 s | 67.3 s | 28.2 s |
+| all four with `-dedupe` | 11.5 s | 5.8 s | 78.7 s | 37.9 s |
+| the same, Parquet in and Parquet out | 11.7 s | 5.6 s | 76.9 s | 34.6 s |
+| `convert` Parquet to NDJSON | 4.7 s | 3.6 s | 9.1 s | 6.1 s |
+| `convert` 1M CSV rows to NDJSON | 2.5 s | 0.94 s | 4.8 s | 3.2 s |
+
+ftfy and datasketch are what a Python script would call for the `-text` and `-near-dupes` rows. Both were timed the same day in one process on every tenth article (27 MB of text), with no file reading or writing counted. ftfy 6.3.1 `fix_text` repaired 1.3 MB of text per CPU second. datasketch 2.0.0, with 128 permutations over five-word shingles and an LSH index at 0.8, also managed 1.3 MB. datacom's `-text` run above works out at 13 MB per CPU second with reading and writing NDJSON included, and `-text -near-dupes` at 9.6 MB. The jobs are close but not the same: ftfy knows more kinds of garbled text, and `-text` also strips HTML and control characters.
+
+Near-duplicate removal used to be most of the CPU, because each five-word shingle was hashed 121 times: it added 33 CPU seconds to the `-text` run. A signature now takes one hash per shingle and the stage adds 7. Pairs close to the threshold fall differently for it. Of the 241,787 articles, 2,160 that v0.2.0 dropped are kept and 2,000 it kept are dropped. We checked both groups against the exact Jaccard similarity to the closest earlier article: 950 of the 2,000 are at 0.8 or above, and 907 of the 2,160 were.
+
+### CSV reader (2026-12-16)
+
+CSV and TSV are no longer parsed by Go's encoding/csv. This is the million-row messy file again, old and new builds run in turn with a pause between runs, medians of five to seven. The laptop was cool for these.
+
+| command | before | now | CPU, before | CPU, now |
+|---|---:|---:|---:|---:|
+| `query -agg count` | 0.59 s | 0.51 s | 3.98 s | 3.21 s |
+| `clean -snake -f csv` | 0.80 s | 0.76 s | 4.27 s | 3.58 s |
+| `convert -f ndjson` | 0.61 s | 0.56 s | 2.07 s | 1.54 s |
+| `profile` | 0.84 s | 0.76 s | 5.86 s | 5.02 s |
+
+Peak memory went from 36 MB to 41 MB. Later that day the laptop was warm and the same `clean` read 1.5 s before and 1.2 s after, so none of this lines up with the November table above. On one core the builds are level, 2.65 s and 2.70 s for `clean`. The WebAssembly build under node is level too, 2.6 s and 2.5 s on the first 200,000 rows.
+
+Why does a lighter parser move the wall time so little? In the `clean` run parsing was about a quarter of the CPU. Fixing values took 30 percent, the garbage collector 19, and passing rows from one stage to the next, one at a time, 21.
+
+### Spreadsheets (2026-12-16)
+
+The first 200,000 rows of the messy file, saved by datacom as `.xlsx` (9.7 MB) and `.ods` (14 MB), and all million rows as one `.xlsx` (49 MB). pandas is what a Python script would load them with. Old and new builds ran in turn and the table has the median of three; the old build's million-row runs and both pandas rows were run once. The laptop was warm by then. That morning the old build had read the 200,000 rows in 5.4 s and pandas in 35.1 s, so compare along a row and leave the last digit alone.
+
+| what | before | now | peak memory, now |
+|---|---:|---:|---:|
+| `clean -snake` on the `.xlsx`, 200,000 rows | 9.3 s | 0.88 s | 26 MB |
+| `convert` it to CSV | 9.3 s | 0.53 s | 25 MB |
+| `convert` the same rows from a file with a shared-string table | 9.0 s | 0.82 s | 48 MB |
+| `convert` the million-row `.xlsx` | 40.0 s | 2.6 s | 23 MB |
+| `clean -snake` on it | 43.0 s | 3.3 s | 27 MB |
+| `profile` on it | | 3.3 s | 115 MB |
+| pandas 3.1.2 `read_excel` then `to_csv`, with openpyxl 3.1.5, 200,000 rows | | 55.1 s | 376 MB |
+| the same on the shared-string file | | 27.0 s | 332 MB |
+| `clean -snake` on the `.ods` | 12.0 s | 11.7 s | 21 MB |
+
+Before this change encoding/xml decoded a sheet on one core, and Excel was datacom's slowest input by a long way. Now the sheet's XML is cut after each row end and every core parses pieces of it with a scanner written for the job. That scanner alone is most of the gain: held to one core it reads the 200,000 rows in 1.4 s where encoding/xml took 8.6 s, and the WebAssembly build under node reads them in 6.3 s where it took 36 s. Unzipping stays on one core. In a profile of the million-row sheet it was busy for 1.7 of the 2.4 s.
+
+datacom writes strings inline, so the shared-string file came from xlsxwriter. The old reader built a struct for every entry of that table, and the new one keeps a plain list of strings: 114 MB then, 48 MB now. OpenDocument sheets went through encoding/xml for two more days, and the next section has them. Writing the million-row `.xlsx` from CSV took 7.3 s that morning and has not changed.
+
+Eleven workbooks written by datacom, openpyxl, xlsxwriter and LibreOffice, the million-row one among them, convert to the same bytes with the old reader and the new. One cell differs, and it should: openpyxl stored a rich-text cell inline as three runs, and the old reader kept only the last. openpyxl in read-only mode, counting rows and nothing else, took 31.5 s on the 200,000 rows that morning. Excel itself was not tried on any of this.
+
+The pandas row could not be measured at first. pandas and openpyxl refused every `.xlsx` datacom had written, v0.2.0 included, over an empty `<fill/>` in the stylesheet. LibreOffice opened those files, and Excel itself was not tried. With that fixed, pandas reads datacom's `.xlsx` and `.ods`, and datacom reads what pandas writes through openpyxl, xlsxwriter and odfpy.
+
+### OpenDocument (2026-12-18)
+
+The same 200,000 rows as an `.ods`, written once by datacom (14 MB, with 217 MB of XML inside) and saved once by LibreOffice 26.8 from the CSV (15 MB, 281 MB inside). The million-row file is datacom's, 70 MB. Old and new builds ran in turn on a laptop that was busy that afternoon: the old build's nine runs on LibreOffice's file went from 13.6 s to 31.8 s. So the first, second, fourth and fifth rows have the fastest run of each build, out of six or nine. The million-row rows have the old build's only run and the middle one of the new build's three, and the rest were run once.
+
+| what | before | now | peak memory, now |
+|---|---:|---:|---:|
+| `clean -snake` on datacom's file, 200,000 rows | 10.7 s | 0.66 s | 26 MB |
+| `convert` it to CSV | 10.6 s | 0.54 s | 26 MB |
+| `convert` it on one core | 9.9 s | 1.7 s | 18 MB |
+| `clean -snake` on LibreOffice's file | 13.7 s | 0.87 s | 27 MB |
+| `convert` it to CSV | 13.6 s | 0.60 s | 27 MB |
+| `profile` on it | 13.3 s | 1.02 s | 72 MB |
+| `convert` the million-row `.ods` | 53.1 s | 4.4 s | 28 MB |
+| `clean -snake` on it | 65.4 s | 4.3 s | 27 MB |
+| pandas 3.1.2 `read_excel` then `to_csv`, with odfpy 1.4.1, 20,000 rows | | 12.8 s | 600 MB |
+| datacom `convert` on those 20,000 rows | | 0.06 s | 26 MB |
+| the WebAssembly build under node, 200,000 rows | | 6.9 s | 138 MB |
+
+The reader is the Excel one with different tag names, and the splitter now finds a row end under any namespace prefix, which an `.ods` always has. The million rows are 1.08 GB of XML. Inflating that much on one core took 1.1 s, and 1.4 s with the cutting into pieces. The convert as a whole used 22 s of CPU time in its 4.4 s. pandas got only 20,000 rows, because odfpy builds the whole document in memory and held 600 MB for those.
+
+| 20,000 rows, each 16,384 cells wide | v0.2.0 | a whole piece at once | now |
+|---|---:|---:|---:|
+| a 12 KB `.ods`, one value repeated across each row | 0.8 s, 22 MB | 9.1 s, 2.5 GB | 9.5 s, about 470 MB |
+| a 104 KB `.xlsx`, one value in column XFD of each row | 6.6 s, about 540 MB | 6.2 s, 4.1 GB | 6.4 s, about 470 MB |
+
+Rows like these are a few bytes in the file and 262 KB of cell headers in memory, and the first version of this reader parsed a whole piece of them at once. A worker now stops at 65,536 cells and hands on the rest of its piece, which is parsed a few rows at a time as rows are sent. v0.2.0 is quick on the `.ods` because it dropped all but the first 1,024 cells of a row. What is left is rows waiting in channels. Each channel holds up to 512, and a test build with 16-row channels peaked near 112 MB on both files.
+
+Twelve files convert to the same bytes with the old reader and the new one. They are the three in the table, the `testdata` fixture and eight smaller ones from datacom, LibreOffice, pandas and by hand. All but the million-row one were also read on one core and from stdin. Four more files differ, each as the changelog says it should: one with comments, one 2,000 columns wide, one with a thirteen-digit space count and one with a table inside a cell.
+
+One hand-made file claims 500 million rows in 16 KB. It stops at `-limit 10` in 0.01 s holding 12 MB, and its first three million rows stream out in 1.6 s at 21 MB. Of 65 mistakes planted in the new code the tests catch 59, and the six they miss change no row. Files saved by Excel or exported from Google Sheets were not tried.
+
 ### 10M rows (1.2 GB messy, 1.2 GB clean), earlier build, datacom only
 
 | operation | datacom | datacom, normalization on |
@@ -150,7 +240,9 @@ Reading the tables:
   times slower than datacom; everything that loads the file into memory is 70 to
   270 times slower and needs 1.3 to 2.5 GB. Measured once, with an earlier build
   of datacom on the same machine.
-- Parsing throughput is datacom's weak point: 147 MB/s with Go's CSV reader.
+- Parsing throughput is datacom's weak point: 147 MB/s in this table, which
+  was measured with Go's CSV reader. The reader that replaced it is timed in
+  "CSV reader" above.
 
 
 ## What "clean" means to each tool
@@ -184,6 +276,7 @@ tools/bench.sh                      # 1M rows into ./.bench, every tool found on
 tools/bench.sh .bench 10000000      # 10M rows (csvkit is skipped above 1M)
 TOOLS="datacom qsv" tools/bench.sh  # a subset
 REPS=5 tools/bench.sh               # more repetitions
+tools/bench-text.sh                 # the documents table; downloads 157 MB from the Hugging Face Hub
 ```
 
 Put the other tools' binaries on PATH or in `.bench/tools/`. The Go tools come

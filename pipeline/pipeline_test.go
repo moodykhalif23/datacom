@@ -229,15 +229,33 @@ func TestProfile(t *testing.T) {
 }
 
 func TestGuessFormat(t *testing.T) {
-	cases := map[string]Format{
-		`[{"a":1}]`:            FormatJSON,
-		"{\"a\":1}\n{\"a\":2}": FormatNDJSON,
-		"a\tb\n1\t2":           FormatTSV,
-		"a,b\n1,2":             FormatCSV,
+	long := strings.Repeat("long ", 2000)
+	cases := []struct {
+		name, in string
+		want     Format
+	}{
+		{"", `[{"a":1}]`, FormatJSON},
+		{"", "{\"a\":1}\n{\"a\":2}", FormatNDJSON},
+		{"", "a\tb\n1\t2", FormatTSV},
+		{"", "a,b\n1,2", FormatCSV},
+		{"", `{"a":1}`, FormatNDJSON},
+		{"", `{"a":1,"tags":["x"]}`, FormatNDJSON},
+		{"", "{\n \"a\": 1\n}\n{\n \"a\": 2\n}", FormatNDJSON},
+		{"", `{"a":1,"text":"` + long + `"}` + "\n" + `{"a":2}`, FormatNDJSON},
+		{"", `{"a":1,"text":"` + long, FormatNDJSON},
+		{"", `{"turns":[{"text":"` + long + `"}]}` + "\n" + `{"turns":[]}`, FormatNDJSON},
+		{"", `{"meta":{"n":1},"data":[{"a":1},{"a":2}]}`, FormatJSON},
+		{"", "{\n \"data\": [\n  {\"a\": 1}\n ]\n}", FormatJSON},
+		{"", `{"data":[{"a":"` + long + `"},{"a":"b"}]}`, FormatJSON},
+		{"x.json", "{\"a\":1}\n{\"a\":2}", FormatNDJSON},
+		{"x.json", `{"data":[{"a":1}]}`, FormatJSON},
+		{"x.json", `[{"a":1}]`, FormatJSON},
+		{"x.json", "a,b", FormatJSON},
+		{"x.csv", `{"a":1}`, FormatCSV},
 	}
-	for in, want := range cases {
-		if got := guessFormat("", bufio.NewReader(strings.NewReader(in))); got != want {
-			t.Errorf("guessFormat(%q) = %v want %v", in, got, want)
+	for _, c := range cases {
+		if got := guessFormat(c.name, bufio.NewReaderSize(strings.NewReader(c.in), 1<<20)); got != c.want {
+			t.Errorf("guessFormat(%q, %.40q) = %v want %v", c.name, c.in, got, c.want)
 		}
 	}
 }

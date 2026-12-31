@@ -84,8 +84,17 @@ var stopwords = map[string]bool{"the": true, "be": true, "to": true, "of": true,
 
 // Check returns the name of the first rule text breaks, or "".
 func (q QualityRules) Check(text string) string {
-	words := strings.Fields(text)
-	n := len(words)
+	var n, chars, alpha, stops, symbols int
+	for w := range strings.FieldsSeq(text) {
+		n++
+		chars += utf8.RuneCountInString(w)
+		if strings.IndexFunc(w, unicode.IsLetter) >= 0 {
+			alpha++
+		}
+		if q.MinStopwords > 0 && stopwords[strings.ToLower(strings.Trim(w, ".,;:!?\"'()"))] {
+			stops++
+		}
+	}
 	if q.MinWords > 0 && n < q.MinWords {
 		return "min-words"
 	}
@@ -94,16 +103,6 @@ func (q QualityRules) Check(text string) string {
 	}
 	if n == 0 {
 		return ""
-	}
-	var chars, alpha, stops, symbols int
-	for _, w := range words {
-		chars += utf8.RuneCountInString(w)
-		if strings.IndexFunc(w, unicode.IsLetter) >= 0 {
-			alpha++
-		}
-		if q.MinStopwords > 0 && stopwords[strings.ToLower(strings.Trim(w, ".,;:!?\"'()"))] {
-			stops++
-		}
 	}
 	symbols = strings.Count(text, "#") + strings.Count(text, "...") + strings.Count(text, "…")
 	mean := float64(chars) / float64(n)
@@ -115,7 +114,7 @@ func (q QualityRules) Check(text string) string {
 	}
 	var lines, bullets, ellipses, dups int
 	seen := map[string]bool{}
-	for _, l := range strings.Split(text, "\n") {
+	for l := range strings.SplitSeq(text, "\n") {
 		if l = strings.TrimSpace(l); l == "" {
 			continue
 		}

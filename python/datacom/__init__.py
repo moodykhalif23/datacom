@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-__all__ = ["DatacomError", "binary", "run", "profile", "clean", "query", "convert", "clean_frame", "__version__"]
+__all__ = ["DatacomError", "binary", "run", "profile", "clean", "query", "convert", "rows", "clean_frame", "clean_dataset", "__version__"]
 __version__ = "0.0.0"
 
 _REPEATABLE = {"where", "derive"}
@@ -107,6 +107,21 @@ def convert(source, output, **options):
     return _write("convert", source, output, options)
 
 
+def rows(source, command="clean", **options):
+    args = [binary(), command, *_sources(source), *_flags({**options, "f": "ndjson", "q": True})]
+    with tempfile.TemporaryFile() as err:
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=err) as p:
+            try:
+                for line in p.stdout:
+                    yield json.loads(line)
+            except BaseException:
+                p.terminate()
+                raise
+        if p.returncode != 0:
+            err.seek(0)
+            raise DatacomError(p.returncode, err.read().decode(errors="replace").strip())
+
+
 def clean_frame(df, **options):
     """Clean a pandas DataFrame and return a new one.
 
@@ -129,3 +144,14 @@ def clean_frame(df, **options):
             df.to_csv(src, index=False)
         clean(src, dst, **options)
         return pd.read_parquet(dst) if ext == ".parquet" else pd.read_csv(dst, dtype=str, keep_default_na=False)
+
+
+def clean_dataset(dataset, **options):
+    import pyarrow.parquet as pq
+    from datasets import Dataset
+
+    with tempfile.TemporaryDirectory() as d:
+        src, dst = os.path.join(d, "in.parquet"), os.path.join(d, "out.parquet")
+        dataset.to_parquet(src)
+        clean(src, dst, **options)
+        return Dataset(pq.read_table(dst))

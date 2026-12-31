@@ -290,27 +290,57 @@ func (l *liveGzip) Read(p []byte) (int, error) {
 }
 
 func guessFormat(name string, br *bufio.Reader) Format {
-	if f, ok := FormatFromName(name); ok && f != FormatMarkdown && f != FormatHTML && f != FormatSQL && f != FormatZip {
+	f, named := FormatFromName(name)
+	if named && f != FormatJSON && f != FormatMarkdown && f != FormatHTML && f != FormatSQL && f != FormatZip {
 		return f
 	}
 	head, _ := br.Peek(4096)
 	t := bytes.TrimLeft(head, " \t\r\n\uFEFF")
 	switch {
+	case len(t) > 0 && t[0] == '{':
+		perRow, whole := objectPerRow(t)
+		if !whole { // the first object runs past the peek, and only its end tells the two apart
+			far, _ := br.Peek(br.Size())
+			perRow, _ = objectPerRow(far[len(head)-len(t):])
+		}
+		if perRow {
+			return FormatNDJSON
+		}
+		return FormatJSON
+	case f == FormatJSON:
+		return f
 	case bytes.HasPrefix(head, avroMagic):
 		return FormatAvro
 	case len(t) > 0 && t[0] == '<':
 		return FormatXML
 	case len(t) > 0 && t[0] == '[':
 		return FormatJSON
-	case len(t) > 0 && t[0] == '{':
-		if i := bytes.IndexByte(t, '\n'); i > 0 && bytes.HasPrefix(bytes.TrimSpace(t[i:]), []byte("{")) {
-			return FormatNDJSON
-		}
-		return FormatJSON
 	case bytes.Count(t, []byte("\t")) > bytes.Count(t, []byte(",")):
 		return FormatTSV
 	}
 	return FormatCSV
+}
+
+func objectPerRow(head []byte) (perRow, whole bool) {
+	dec := json.NewDecoder(bytes.NewReader(head))
+	depth, wrapsArray := 0, false
+	var last json.Token
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return !wrapsArray, false
+		}
+		switch tok {
+		case json.Delim('{'), json.Delim('['):
+			wrapsArray = wrapsArray || tok == json.Delim('{') && last == json.Delim('[')
+			depth++
+		case json.Delim('}'), json.Delim(']'):
+			if depth--; depth == 0 {
+				return dec.More() || !wrapsArray, true
+			}
+		}
+		last = tok
+	}
 }
 
 // Read streams rows from r. Cancelling ctx stops the pipeline; errors are
@@ -345,6 +375,9 @@ func Read(ctx context.Context, r io.Reader, f Format) *Table {
 }
 
 func readJSON(ctx context.Context, r io.Reader, array bool) *Table {
+	if !array && parallelism(ctx) > 1 {
+		return readNDJSON(ctx, r)
+	}
 	dec := json.NewDecoder(r)
 	if array {
 		for {
@@ -396,6 +429,125 @@ func readJSON(ctx context.Context, r io.Reader, array bool) *Table {
 		}
 	}()
 	return t
+}
+
+func readNDJSON(ctx context.Context, r io.Reader) *Table {
+	src := &pieces{r: r, s: &jsonSplit{}}
+	var keys []string
+	var obj map[string]any
+	var dec *json.Decoder
+	first, err := src.next(1)
+	if err == nil {
+		dec = json.NewDecoder(bytes.NewReader(first))
+		keys, obj, err = firstObject(dec)
+	}
+	t, ch := newRoot(ctx, keys)
+	if err != nil {
+		if err != io.EOF {
+			t.fail(fmt.Errorf("read first object: %w", err))
+		}
+		close(ch)
+		return t
+	}
+	parse := func(ctx context.Context, b []byte) ([]Row, []byte, error) {
+		rows, err := decodeObjects(ctx, json.NewDecoder(bytes.NewReader(b)), keys)
+		return rows, nil, err
+	}
+	go func() {
+		defer close(ch)
+		rest, err := decodeObjects(t.run.ctx, dec, keys)
+		if !t.send(ch, objToRow(obj, keys)) || !t.sendAll(ch, rest) {
+			return
+		}
+		if err != nil {
+			t.fail(err)
+			return
+		}
+		parsePieces(t, src, parse, t.sender(ch))
+	}()
+	return t
+}
+
+func decodeObjects(ctx context.Context, dec *json.Decoder, header []string) ([]Row, error) {
+	var rows []Row
+	for {
+		obj := map[string]any{}
+		if err := dec.Decode(&obj); err != nil {
+			if err == io.EOF {
+				err = nil
+			}
+			return rows, err
+		}
+		if rows = append(rows, objToRow(obj, header)); len(rows)%256 == 0 && ctx.Err() != nil {
+			return nil, nil
+		}
+	}
+}
+
+type jsonSplit struct {
+	splitPos
+	depth    int
+	inString bool
+	escaped  bool
+	started  bool // a value has begun since the last cut
+	probedAt int
+}
+
+func (s *jsonSplit) scan(b []byte, _ bool) {
+	i := s.end
+	for i < len(b) {
+		if s.inString {
+			switch {
+			case s.escaped:
+				s.escaped = false
+			case b[i] == '\\':
+				s.escaped = true
+			case b[i] == '"':
+				s.inString = false
+			default:
+				j := bytes.IndexAny(b[i:], `"\`)
+				if j < 0 {
+					j = len(b) - i
+				}
+				i += j
+				continue
+			}
+			i++
+			continue
+		}
+		switch b[i] {
+		case '"':
+			s.inString, s.started = true, true
+		case '{', '[':
+			s.depth++
+			s.started = true
+		case '}', ']':
+			if s.depth--; s.depth <= 0 {
+				s.depth, s.started, s.last = 0, false, i+1
+			}
+		case '\n':
+			if s.depth == 0 && s.started {
+				s.started, s.last = false, i+1
+			}
+		case ' ', '\t', '\r':
+		default:
+			s.started = true
+		}
+		i++
+	}
+	s.end = i
+	if s.last > 0 {
+		s.probedAt = 0
+		return
+	}
+	// A broken line never closes; hand it over so decoding fails before the rest is buffered.
+	if len(b) >= max(1<<20, 2*s.probedAt) {
+		s.probedAt = len(b)
+		var v json.RawMessage
+		if err := json.NewDecoder(bytes.NewReader(b)).Decode(&v); err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+			s.last = len(b)
+		}
+	}
 }
 
 // firstObject decodes one object token by token so the column order is

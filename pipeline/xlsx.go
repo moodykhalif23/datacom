@@ -3,14 +3,18 @@ package pipeline
 import (
 	"archive/zip"
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/klauspost/compress/flate"
 )
 
 // FormatXLSX is an Excel workbook; reading takes one sheet, writing makes one.
@@ -26,43 +30,47 @@ func ReadXLSX(ctx context.Context, r io.Reader, sheet string) *Table {
 		close(ch)
 		return t
 	}
+	var wb *workbook
+	var rc io.ReadCloser
 	zr, err := zip.NewReader(f, size)
-	if err == nil {
-		var wb *workbook
-		if wb, err = loadWorkbook(zr, sheet); err == nil {
-			rows := make(chan Row, chanBuf)
-			go func() {
-				defer cleanup()
-				t.fail(wb.stream(ctx, rows))
-				close(rows)
-			}()
-			return forward(t, ch, rows)
-		}
-	} else {
+	if err != nil {
 		err = fmt.Errorf("not an xlsx file: %w", err)
+	} else {
+		zr.RegisterDecompressor(zip.Deflate, flate.NewReader)
+		if wb, err = loadWorkbook(zr, sheet); err == nil {
+			rc, err = wb.sheet.Open()
+		}
 	}
-	cleanup()
-	t.fail(err)
-	close(ch)
-	return t
-}
-
-// forward takes the first row as the header and streams the rest.
-func forward(t *Table, ch chan Row, rows <-chan Row) *Table {
-	hdr, ok := <-rows
-	if !ok {
+	if err != nil {
+		cleanup()
+		t.fail(err)
 		close(ch)
 		return t
 	}
-	t.Header = hdr
+	src := &pieces{r: rc, s: &xmlSplit{name: "row"}}
+	var head []Row
+	for err == nil && len(head) == 0 {
+		var b []byte
+		if b, err = src.next(1); b != nil {
+			if head, b, err = wb.rows(ctx, b); b != nil {
+				src.unread(b)
+			}
+		}
+	}
+	if len(head) > 0 {
+		t.Header = head[0]
+	}
 	go func() {
 		defer close(ch)
-		for r := range rows {
-			if !t.send(ch, r) {
-				for range rows { // drain so the producer can finish and clean up
-				}
-				return
-			}
+		defer cleanup()
+		defer rc.Close()
+		if len(head) > 0 && !t.sendAll(ch, head[1:]) {
+			return
+		}
+		if err == nil {
+			parsePieces(t, src, wb.rows, t.sender(ch))
+		} else if err != io.EOF {
+			t.fail(err)
 		}
 	}()
 	return t
@@ -120,19 +128,15 @@ func loadWorkbook(zr *zip.Reader, sheet string) (*workbook, error) {
 	if wb.sheet == nil {
 		return nil, fmt.Errorf("sheet %q has no data part", wbx.Sheets[idx].Name)
 	}
-	var sst struct {
-		SI []struct {
-			T []string `xml:"t"`
-			R []string `xml:"r>t"`
-		} `xml:"si"`
-	}
 	if f := files["xl/sharedStrings.xml"]; f != nil {
-		if err := decodeXML(f, &sst); err != nil {
+		rc, err := f.Open()
+		if err != nil {
 			return nil, err
 		}
-		wb.strings = make([]string, len(sst.SI))
-		for i, si := range sst.SI {
-			wb.strings[i] = strings.Join(append(si.T, si.R...), "")
+		wb.strings, err = sharedStrings(rc)
+		rc.Close()
+		if err != nil {
+			return nil, err
 		}
 	}
 	var sty struct {
@@ -173,70 +177,149 @@ func decodeXML(f *zip.File, v any) error {
 	return xml.NewDecoder(rc).Decode(v)
 }
 
-// stream sends every sheet row, header included, to out.
-func (wb *workbook) stream(ctx context.Context, out chan<- Row) error {
-	rc, err := wb.sheet.Open()
-	if err != nil {
-		return err
-	}
-	defer rc.Close()
-	dec := xml.NewDecoder(rc)
-	var row Row
-	var col int
-	var typ, style string
-	var inRow, inValue bool
-	var buf strings.Builder
+var errCutXML = errors.New("the spreadsheet is cut short or is not well-formed XML")
+
+func sharedStrings(r io.Reader) ([]string, error) {
+	src := &pieces{r: r, s: &xmlSplit{name: "si"}}
+	var out []string
+	var val []byte
+	inText, phonetic := false, false
 	for {
-		tok, err := dec.Token()
-		if err == io.EOF {
-			return nil
+		b, err := src.next(pieceSize)
+		if b == nil {
+			if err == io.EOF {
+				err = nil
+			}
+			return out, err
 		}
-		if err != nil {
-			return err
+		if err := checkUTF8(b); err != nil {
+			return nil, err
 		}
-		switch el := tok.(type) {
-		case xml.StartElement:
-			switch el.Name.Local {
+		for i := 0; ; {
+			text, kind, name, _, next := xmlNext(b, i)
+			if inText {
+				val = appendXMLText(val, text, false)
+			}
+			switch i = next; {
+			case kind == xmlCDATA:
+				if inText {
+					val = appendXMLText(val, name, true)
+				}
+			case string(name) == "rPh":
+				phonetic = kind == xmlOpen
+			case string(name) == "t":
+				inText = kind == xmlOpen && !phonetic
+			case string(name) == "si" && kind == xmlOpen:
+				val, inText, phonetic = val[:0], false, false
+			case string(name) == "si":
+				if kind == xmlEmpty {
+					val = val[:0]
+				}
+				out = append(out, string(val))
+			}
+			if kind == xmlDone {
+				if i < len(b) {
+					return nil, errCutXML
+				}
+				break
+			}
+		}
+		src.recycle(b)
+	}
+}
+
+// the scanner takes bytes as UTF-8, so encoding/xml still judges the declaration, as it did for the whole sheet
+func checkUTF8(b []byte) error {
+	if bytes.HasPrefix(b, []byte("\xff\xfe")) || bytes.HasPrefix(b, []byte("\xfe\xff")) {
+		return errors.New("the spreadsheet is UTF-16, and only UTF-8 is read")
+	}
+	if b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")); bytes.HasPrefix(b, []byte("<?xml")) {
+		if end := bytes.Index(b, []byte("?>")); end > 0 {
+			if _, err := xml.NewDecoder(bytes.NewReader(b[:end+2])).RawToken(); err != nil {
+				return fmt.Errorf("the spreadsheet is not UTF-8: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+func (wb *workbook) rows(ctx context.Context, b []byte) ([]Row, []byte, error) {
+	if err := checkUTF8(b); err != nil {
+		return nil, nil, err
+	}
+	var rows []Row
+	var cells []string
+	var typ, style, val []byte
+	start, col, width, built := 0, -1, 0, 0
+	inRow, inVal, phonetic, joined := false, false, false, false
+	for i := 0; ; {
+		text, kind, name, attrs, next := xmlNext(b, i)
+		if inVal {
+			val = appendXMLText(val, text, false)
+		}
+		if i = next; kind == xmlDone {
+			if i < len(b) || inRow {
+				return rows, nil, errCutXML
+			}
+			return rows, nil, nil
+		}
+		if kind == xmlCDATA && inVal {
+			val = appendXMLText(val, name, true)
+		}
+		if kind == xmlOpen || kind == xmlEmpty {
+			switch string(name) {
 			case "row":
-				row, inRow, col = row[:0], true, -1
+				if cap(cells)-len(cells) < width {
+					cells = make([]string, 0, min(64*width, cellBudget+width))
+				}
+				start, col, inRow, phonetic = len(cells), -1, true, false
 			case "c":
-				typ, style = "", ""
+				typ, style, joined = nil, nil, false
 				col++ // cells without an r= reference are consecutive
-				for _, a := range el.Attr {
-					switch a.Name.Local {
+				xmlAttrs(attrs, func(k, v []byte) {
+					switch string(k) {
 					case "r":
-						col = colIndex(a.Value)
+						if n := colIndex(v); n >= 0 {
+							col = n
+						}
 					case "t":
-						typ = a.Value
+						typ = v
 					case "s":
-						style = a.Value
+						style = v
 					}
-				}
+				})
 			case "v", "t":
-				inValue = inRow
-				buf.Reset()
+				inVal, val = inRow && !phonetic, val[:0]
+			case "rPh":
+				phonetic = true
 			}
-		case xml.CharData:
-			if inValue {
-				buf.Write(el)
-			}
-		case xml.EndElement:
-			switch el.Name.Local {
+		}
+		if kind == xmlClose || kind == xmlEmpty {
+			switch string(name) {
 			case "v", "t":
-				if inValue {
-					inValue = false
-					for len(row) <= col {
-						row = append(row, "")
+				if inVal = inVal && col >= 0; inVal {
+					inVal = false
+					for len(cells)-start <= col {
+						cells = append(cells, "")
 					}
-					row[col] = wb.cell(buf.String(), typ, style)
+					if v := wb.cell(val, typ, style); joined && name[0] == 't' {
+						cells[start+col] += v // the runs of a rich-text cell
+					} else {
+						cells[start+col] = v
+					}
+					joined = name[0] == 't'
 				}
+			case "rPh":
+				phonetic = false
 			case "row":
-				inRow = false
-				if len(row) > 0 {
-					select {
-					case out <- append(Row(nil), row...):
-					case <-ctx.Done():
-						return ctx.Err()
+				inRow, inVal = false, false // a piece ends here, so nothing may carry past it
+				if n := len(cells); n > start {
+					width = n - start
+					if rows = append(rows, cells[start:n:n]); len(rows)%256 == 0 && ctx.Err() != nil {
+						return nil, nil, nil
+					}
+					if built += width; built > cellBudget {
+						return rows, b[i:], nil
 					}
 				}
 			}
@@ -245,17 +328,17 @@ func (wb *workbook) stream(ctx context.Context, out chan<- Row) error {
 }
 
 // cell converts a raw cell to text: shared strings, booleans and dates.
-func (wb *workbook) cell(v, typ, style string) string {
-	switch typ {
+func (wb *workbook) cell(v, typ, style []byte) string {
+	switch string(typ) {
 	case "s":
-		if i, err := strconv.Atoi(v); err == nil && i < len(wb.strings) {
+		if i, ok := atoi(v); ok && i < len(wb.strings) {
 			return wb.strings[i]
 		}
 	case "b":
-		return strconv.FormatBool(v == "1")
+		return strconv.FormatBool(string(v) == "1")
 	case "":
-		if s, err := strconv.Atoi(style); err == nil && s < len(wb.isDate) && wb.isDate[s] {
-			if f, err := strconv.ParseFloat(v, 64); err == nil {
+		if s, ok := atoi(style); ok && s < len(wb.isDate) && wb.isDate[s] {
+			if f, err := strconv.ParseFloat(string(v), 64); err == nil {
 				d := time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC).Add(time.Duration(f * 24 * float64(time.Hour)))
 				if f == float64(int64(f)) {
 					return d.Format("2006-01-02")
@@ -264,17 +347,36 @@ func (wb *workbook) cell(v, typ, style string) string {
 			}
 		}
 	}
-	return v
+	return string(v)
+}
+
+func atoi(b []byte) (int, bool) {
+	n := 0
+	for _, c := range b {
+		if c < '0' || c > '9' || n > 1<<40 {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, len(b) > 0
 }
 
 // colIndex turns "AB12" into 27.
-func colIndex(ref string) int {
+func colIndex(ref []byte) int {
 	n := 0
 	for i := 0; i < len(ref) && ref[i] >= 'A' && ref[i] <= 'Z'; i++ {
-		n = n*26 + int(ref[i]-'A'+1)
+		if n = n*26 + int(ref[i]-'A'+1); n > maxColumns {
+			return -1
+		}
 	}
 	return n - 1
 }
+
+// maxColumns is the widest sheet Excel and LibreOffice make, XFD.
+const maxColumns = 16384
+
+// a row a few bytes long can be that wide, so a parser stops at this many cells and hands back what it has not read
+var cellBudget = 4 * maxColumns
 
 // writeXLSX streams t as a one-sheet workbook. Numbers and booleans keep
 // their types, ISO dates become real Excel dates, everything else is text.
@@ -285,7 +387,7 @@ func writeXLSX(w io.Writer, t *Table) (int, error) {
 		"_rels/.rels":                `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
 		"xl/workbook.xml":            `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="data" sheetId="1" r:id="rId1"/></sheets></workbook>`,
 		"xl/_rels/workbook.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
-		"xl/styles.xml":              `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font/></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/><xf numFmtId="22" applyNumberFormat="1"/></cellXfs></styleSheet>`,
+		"xl/styles.xml":              `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font/></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/><xf numFmtId="22" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`,
 	}
 	for name, body := range static {
 		f, err := zw.Create(name)
@@ -333,7 +435,7 @@ func xlsxCell(v string, forceText bool) string {
 			return `<c t="b"><v>1</v></c>`
 		}
 		return `<c t="b"><v>0</v></c>`
-	case len(v) <= 20 && jsonNumber.MatchString(v):
+	case len(v) <= 20 && jsonNumber(v):
 		return "<c><v>" + v + "</v></c>"
 	case len(v) >= 10 && v[4] == '-' && v[7] == '-':
 		if d, ok := ParseDate(v); ok {

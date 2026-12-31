@@ -208,10 +208,55 @@ carries a token minted at startup, so another tab cannot drive the server.
   of columns and sends every worker the same batches in order.
 - **Parallel reading.** CSV and TSV input is cut into pieces of about 64 KB
   at record boundaries by a scanner that follows encoding/csv's quoting
-  rules, each piece is parsed by encoding/csv on a worker, and rows leave in
-  input order. A short read hands over whatever records are complete, so a
-  live feed is not held for a full piece. Gzip is decoded a few chunks ahead
-  on a goroutine of its own.
+  rules. A worker parses each piece with datacom's own parser, which copies
+  a record into one string and slices the cells out of it, and rows leave in
+  input order. The parser keeps encoding/csv's lazy-quote rules. That
+  package is now only the reference in the tests, where a fuzz target
+  compares the two on every input it invents. A short read hands over
+  whatever records are complete, so a live feed is not held for a full
+  piece. Gzip is decoded a few chunks ahead on a goroutine of its own.
+  NDJSON is read the same way. We cut wherever a top-level value ends; to
+  find those spots the scanner keeps track of strings and of how many
+  brackets are open, nothing else. Each piece is decoded by encoding/json on
+  a worker. What about a line with a missing bracket? It would never close,
+  and we'd end up buffering the rest of a 100 GB file. So after a megabyte
+  with nothing closed, the scanner hands the bytes to the decoder and asks
+  if they can still be the start of a value. If not, that piece is sent on
+  as it is and the run stops with the decoder's error, same as on one core.
+  An Excel sheet goes through the same pieces. One goroutine inflates the
+  sheet's XML and cuts it after a `</row>`, and the workers turn each piece
+  into rows with a scanner in `xmlscan.go` that stands in for encoding/xml.
+  The string table is read before the sheet, on one core, by that scanner
+  too. It trusts the XML to be well formed. Three faults still stop the run:
+  a sheet that ends inside a tag or a row, UTF-16, and a declaration naming
+  any encoding but UTF-8. A mismatched closing tag, which encoding/xml
+  refused, is read through. One sheet row can be a few bytes in the file and
+  16,384 cells in memory. A worker therefore builds 65,536 cells at most, then
+  returns whatever bytes are left over, and those get parsed a few rows at a
+  time by the goroutine that sends rows on. Channels are not helped by this:
+  each keeps up to 512 rows, and one such row is 262 KB. An OpenDocument sheet
+  takes the same road and is cut after a `</table:table-row>`. Every sheet of
+  the file sits in one `content.xml`, so the reading goroutine first walks the
+  tags up to the sheet that was asked for, alone. The worker that meets that
+  sheet's closing tag reports it, and nothing after it is read. A row marked
+  as repeated is kept once with its count and copied only as it is sent on, so
+  a few bytes that stand for 100,000 rows cost one row at a time. A row is at
+  most 16,384 cells wide, the widest sheet LibreOffice makes. A table nested
+  inside a sheet stops the run, because its row ends would cut the outer row
+  in two.
+- **JSON shape.** Input that opens with `{` is one of two things: an object
+  per row, or a single document with the rows in an array somewhere inside.
+  The format guess reads the first 4 KB token by token to find out, and up
+  to 1 MB when the first object is longer than that. Two objects in a row
+  mean NDJSON. So does a lone object with no array of objects in it. A file
+  named `.json` gets the same check, but `-i json` is taken at its word.
+- **Near-duplicate signatures.** Every five-word shingle is hashed once. The
+  hash picks one of 121 bins (at a threshold of 0.8) and the bin keeps the
+  smallest value it is offered. Short documents leave bins empty, so the
+  shingles go round again with a new hash until every bin has a value, and
+  a later round never replaces an earlier one. This is fast similarity
+  sketching (Dahlgaard, Knudsen and Thorup, 2017). Eleven bins make a band,
+  and two documents that agree on a whole band are near-duplicates.
 - **Run record.** With `-manifest`, a ledger in the context records each
   source as it is opened: local files are hashed whole by a goroutine of
   their own, streams as they are read. Outputs are hashed through the writer

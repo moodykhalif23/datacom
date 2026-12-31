@@ -130,10 +130,10 @@ func fixMojibake(s string) string {
 }
 
 func fixMojibakeOnce(s string) string {
-	runes := []rune(s)
-	if !mojibakeLikely(runes) {
+	if !mojibakeLikely(s) {
 		return s
 	}
+	runes := []rune(s)
 	var out strings.Builder
 	changed := false
 	for i := 0; i < len(runes); {
@@ -174,14 +174,19 @@ func fixMojibakeOnce(s string) string {
 
 // mojibakeLikely reports a UTF-8 lead byte misread as a character (Ã, Ð,
 // â, æ and so on) followed by a misread continuation byte.
-func mojibakeLikely(runes []rune) bool {
-	for i := 0; i+1 < len(runes); i++ {
-		if runes[i] < 0xC2 || runes[i] > 0xF4 {
-			continue
+func mojibakeLikely(s string) bool {
+	i := strings.IndexByte(s, 0xC3) // every such character is encoded with this byte first
+	if i < 0 {
+		return false
+	}
+	lead := false
+	for _, r := range s[i:] {
+		if lead {
+			if b, ok := encodable(r); ok && b >= 0x80 && b <= 0xBF {
+				return true
+			}
 		}
-		if b, ok := encodable(runes[i+1]); ok && b >= 0x80 && b <= 0xBF {
-			return true
-		}
+		lead = r >= 0xC2 && r <= 0xF4
 	}
 	return false
 }
@@ -212,11 +217,17 @@ func stripHTML(s string) string {
 
 func stripControl(s string) string {
 	clean := true
-	for _, r := range s {
-		if r < 0x20 && r != '\n' && r != '\t' || r >= 0x7F && r <= 0x9F || isInvisible(r) || isOddSpace(r) || r == 0x2028 || r == 0x2029 {
-			clean = false
-			break
+	for i := 0; i < len(s) && clean; {
+		if c := s[i]; c < utf8.RuneSelf {
+			clean = c >= 0x20 && c != 0x7F || c == '\n' || c == '\t'
+			i++
+			continue
 		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r <= 0xAD || r >= 0x2000 && r <= 0x3000 || r == 0xFEFF { // the only ranges with anything to strip
+			clean = !(r <= 0x9F || isInvisible(r) || isOddSpace(r) || r == 0x2028 || r == 0x2029)
+		}
+		i += size
 	}
 	if clean {
 		return s
@@ -246,14 +257,17 @@ func isOddSpace(r rune) bool {
 }
 
 func tidySpace(s string) string {
-	if !strings.ContainsAny(s, " \t\n") {
+	if !strings.ContainsAny(s, " \t\n") || alreadyTidy(s) {
 		return s
 	}
 	lines := strings.Split(s, "\n")
 	for i, l := range lines {
 		body := strings.TrimLeft(l, " \t")
 		indent := l[:len(l)-len(body)]
-		body = strings.TrimRight(innerSpaces.ReplaceAllString(body, " "), " \t")
+		if strings.Contains(body, "  ") {
+			body = innerSpaces.ReplaceAllString(body, " ")
+		}
+		body = strings.TrimRight(body, " \t")
 		if body == "" {
 			indent = ""
 		}
@@ -262,4 +276,23 @@ func tidySpace(s string) string {
 	s = strings.Join(lines, "\n")
 	s = blankLines.ReplaceAllString(s, "\n\n")
 	return strings.TrimSpace(s)
+}
+
+func alreadyTidy(s string) bool {
+	if strings.Contains(s, "\n\n\n") || strings.TrimSpace(s) != s {
+		return false
+	}
+	for s != "" {
+		l := s
+		if i := strings.IndexByte(s, '\n'); i >= 0 {
+			l, s = s[:i], s[i+1:]
+		} else {
+			s = ""
+		}
+		body := strings.TrimLeft(l, " \t")
+		if body == "" && l != "" || strings.HasSuffix(body, " ") || strings.HasSuffix(body, "\t") || strings.Contains(body, "  ") {
+			return false
+		}
+	}
+	return true
 }

@@ -5,11 +5,15 @@ import (
 	"bufio"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/klauspost/compress/flate"
 )
 
 // FormatODS is an OpenDocument spreadsheet, what LibreOffice Calc saves.
@@ -45,170 +49,269 @@ func ReadODS(ctx context.Context, r io.Reader, sheet string) *Table {
 		close(ch)
 		return t
 	}
-	rows := make(chan Row, chanBuf)
-	go func() {
-		defer cleanup()
-		t.fail(streamODS(ctx, content, sheet, rows))
-		close(rows)
-	}()
-	return forward(t, ch, rows)
-}
-
-// streamODS sends the chosen sheet's rows, header included, to out.
-func streamODS(ctx context.Context, content *zip.File, sheet string, out chan<- Row) error {
+	zr.RegisterDecompressor(zip.Deflate, flate.NewReader)
 	rc, err := content.Open()
 	if err != nil {
-		return err
+		cleanup()
+		t.fail(err)
+		close(ch)
+		return t
 	}
-	defer rc.Close()
-	dec := xml.NewDecoder(bufio.NewReaderSize(rc, 1<<20))
+	src := &pieces{r: rc, s: &xmlSplit{name: "table-row"}}
+	head, err := odsHead(ctx, src, sheet)
+	if len(head) > 0 {
+		t.Header, head[0].cells = head[0].cells, slices.Clone(head[0].cells)
+		head[0].n--
+	}
+	send := func(rows []odsRow) bool {
+		for _, r := range rows {
+			for ; r.n > 0; r.n-- {
+				row := r.cells
+				if r.n > 1 {
+					row = slices.Clone(row) // stages change a row's cells in place
+				}
+				if !t.send(ch, row) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	go func() {
+		defer close(ch)
+		defer cleanup()
+		defer rc.Close()
+		if !send(head) {
+			return
+		}
+		if err == nil {
+			parsePieces(t, src, odsRows, send)
+		} else if err != io.EOF {
+			t.fail(err)
+		}
+	}()
+	return t
+}
+
+type odsRow struct {
+	cells Row
+	n     int // table:number-rows-repeated
+}
+
+// odsHead finds the wanted sheet and returns its first rows; io.EOF says the sheet ended with them
+func odsHead(ctx context.Context, src *pieces, sheet string) ([]odsRow, error) {
 	want, _ := strconv.Atoi(sheet)
-	tables, inTable, found := 0, false, false
 	var names []string
+	found := false
 	for {
-		tok, err := dec.Token()
-		if err == io.EOF {
-			break
+		b, err := src.next(1)
+		if b == nil {
+			if err == io.EOF && len(names) == 0 {
+				err = errors.New("not an OpenDocument spreadsheet: content.xml holds no sheet")
+			} else if err == io.EOF && !found {
+				err = fmt.Errorf("sheet %q not found (spreadsheet has %d sheets: %s)", sheet, len(names), strings.Join(names, ", "))
+			}
+			return nil, err
 		}
-		if err != nil {
-			return fmt.Errorf("ods: %w", err)
+		if err := checkUTF8(b); err != nil {
+			return nil, err
 		}
-		switch x := tok.(type) {
-		case xml.StartElement:
-			switch x.Name.Local {
-			case "table":
-				tables++
-				name := attr(x, "name")
-				names = append(names, name)
-				inTable = sheet == "" && tables == 1 || want > 0 && tables == want || want == 0 && sheet != "" && strings.EqualFold(name, sheet)
-				found = found || inTable
-			case "table-row":
-				if !inTable {
-					continue
+		for i := 0; !found; {
+			_, kind, name, attrs, next := xmlNext(b, i)
+			if i = next; kind == xmlDone {
+				if i < len(b) {
+					return nil, errCutXML
 				}
-				repeat := repeatCount(x, "number-rows-repeated")
-				row, err := odsRow(dec)
-				if err != nil {
-					return fmt.Errorf("ods: %w", err)
+				break
+			}
+			if kind != xmlOpen && kind != xmlEmpty || string(name) != "table" {
+				continue
+			}
+			var title []byte
+			xmlAttrs(attrs, func(k, v []byte) {
+				if title == nil && string(k) == "name" {
+					title = v
 				}
-				if len(row) == 0 {
-					continue // padding below the data
+			})
+			names = append(names, string(title))
+			n := len(names)
+			if found = sheet == "" && n == 1 || want > 0 && n == want || want == 0 && sheet != "" && strings.EqualFold(string(title), sheet); found {
+				if kind == xmlEmpty {
+					return nil, io.EOF
 				}
-				for i := 0; i < repeat && i < 100000; i++ {
-					select {
-					case out <- append(Row(nil), row...):
-					case <-ctx.Done():
-						return ctx.Err()
+				b = b[i:]
+			}
+		}
+		if found {
+			rows, rest, err := odsRows(ctx, b)
+			if rest != nil {
+				src.unread(rest)
+			}
+			if len(rows) > 0 || err != nil {
+				return rows, err
+			}
+		}
+	}
+}
+
+// odsRows returns io.EOF with the rows when the sheet ends inside b.
+func odsRows(ctx context.Context, b []byte) ([]odsRow, []byte, error) {
+	var rows []odsRow
+	var cells []string
+	var text, kind, value, date, clock, truth, repeat []byte
+	start, width, gap, copies, built := 0, 0, 0, 1, 0
+	inRow, depth, hidden, paragraphs := false, 0, 0, 0
+	first := func(dst *[]byte, v []byte) {
+		if *dst == nil {
+			*dst = v
+		}
+	}
+	for i := 0; ; {
+		chars, tok, name, attrs, next := xmlNext(b, i)
+		if depth > 0 && hidden == 0 {
+			text = appendXMLText(text, chars, false)
+		}
+		if i = next; tok == xmlDone {
+			if i < len(b) || inRow {
+				return rows, nil, errCutXML
+			}
+			return rows, nil, nil
+		}
+		opens, closes := tok == xmlOpen || tok == xmlEmpty, tok == xmlClose || tok == xmlEmpty
+		switch {
+		case tok == xmlCDATA:
+			if depth > 0 && hidden == 0 {
+				text = appendXMLText(text, name, true)
+			}
+		case tok == xmlOther:
+		case opens && string(name) == "table":
+			return rows, nil, errNestedTable
+		case closes && string(name) == "table-row":
+			if n := len(cells); inRow && n > start {
+				width = n - start
+				if rows = append(rows, odsRow{cells[start:n:n], copies}); len(rows)%256 == 0 && ctx.Err() != nil {
+					return nil, nil, nil
+				}
+				if built += width; built > cellBudget {
+					return rows, b[i:], nil
+				}
+			}
+			inRow, depth = false, 0 // a piece ends here, so nothing may carry past it
+		case depth > 0:
+			if opens {
+				if depth++; hidden == 0 {
+					switch string(name) {
+					case "p":
+						if paragraphs > 0 {
+							text = append(text, '\n')
+						}
+						paragraphs++
+					case "s":
+						var count []byte
+						xmlAttrs(attrs, func(k, v []byte) {
+							if string(k) == "c" {
+								first(&count, v)
+							}
+						})
+						for range min(odsCount(count), maxCellText) {
+							text = append(text, ' ')
+						}
+					case "tab":
+						text = append(text, '\t')
+					case "line-break":
+						text = append(text, '\n')
+					case "annotation", "ruby-text": // a comment and a reading aid, neither the cell's own text
+						hidden = depth
 					}
 				}
 			}
-		case xml.EndElement:
-			if x.Name.Local == "table" && inTable {
-				return nil
-			}
-		}
-	}
-	if !found {
-		return fmt.Errorf("sheet %q not found (spreadsheet has %d sheets: %s)", sheet, len(names), strings.Join(names, ", "))
-	}
-	return nil
-}
-
-// odsRow reads the cells of one row, expanding repeated cells and dropping
-// the empty run at the end.
-func odsRow(dec *xml.Decoder) (Row, error) {
-	var row Row
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return nil, err
-		}
-		switch x := tok.(type) {
-		case xml.StartElement:
-			if x.Name.Local != "table-cell" && x.Name.Local != "covered-table-cell" {
-				continue
-			}
-			repeat := repeatCount(x, "number-columns-repeated")
-			v, err := odsCell(dec, x)
-			if err != nil {
-				return nil, err
-			}
-			for i := 0; i < repeat && i < 1024; i++ {
-				row = append(row, v)
-			}
-		case xml.EndElement:
-			if x.Name.Local == "table-row" {
-				for len(row) > 0 && row[len(row)-1] == "" {
-					row = row[:len(row)-1]
+			if closes {
+				if depth--; depth < hidden {
+					hidden = 0
 				}
-				return row, nil
+				if depth == 0 {
+					cells, gap = odsCell(cells, start, gap, kind, value, date, clock, truth, text, repeat)
+				}
+			}
+		case !inRow:
+			if tok == xmlOpen && string(name) == "table-row" {
+				repeat = nil
+				xmlAttrs(attrs, func(k, v []byte) {
+					if string(k) == "number-rows-repeated" {
+						first(&repeat, v)
+					}
+				})
+				if cap(cells)-len(cells) < width {
+					cells = make([]string, 0, min(64*width, cellBudget+width))
+				}
+				inRow, start, gap, copies = true, len(cells), 0, min(odsCount(repeat), 100000)
+			} else if tok == xmlClose && string(name) == "table" {
+				return rows, nil, io.EOF
+			}
+		case opens && (string(name) == "table-cell" || string(name) == "covered-table-cell"):
+			text, kind, value, date, clock, truth, repeat = text[:0], nil, nil, nil, nil, nil, nil
+			xmlAttrs(attrs, func(k, v []byte) {
+				switch string(k) {
+				case "value-type":
+					first(&kind, v)
+				case "value":
+					first(&value, v)
+				case "date-value":
+					first(&date, v)
+				case "time-value":
+					first(&clock, v)
+				case "boolean-value":
+					first(&truth, v)
+				case "number-columns-repeated":
+					first(&repeat, v)
+				}
+			})
+			if depth, hidden, paragraphs = 1, 0, 0; tok == xmlEmpty {
+				depth = 0
+				cells, gap = odsCell(cells, start, gap, kind, value, date, clock, truth, text, repeat)
 			}
 		}
 	}
 }
 
-// odsCell returns a cell's value: the typed value for numbers, dates, times
-// and booleans, otherwise its text with paragraphs joined by newlines.
-func odsCell(dec *xml.Decoder, cell xml.StartElement) (string, error) {
-	var typed string
-	switch attr(cell, "value-type") {
+// pieces are cut at every row end, a nested table's too, so a sheet that holds one cannot be put together
+var errNestedTable = errors.New("ods: a table nested inside the sheet cannot be read")
+
+// 32767 characters is the most Excel keeps in a cell
+const maxCellText = 32767
+
+// empty cells wait in gap until a value follows, so the padding LibreOffice ends a row with is never built
+func odsCell(cells []string, start, gap int, kind, value, date, clock, truth, text, repeat []byte) ([]string, int) {
+	v := text
+	switch string(kind) {
 	case "float", "percentage", "currency":
-		typed = attr(cell, "value")
+		v = value
 	case "date":
-		typed = attr(cell, "date-value")
+		v = date
 	case "time":
-		typed = attr(cell, "time-value")
+		v = clock
 	case "boolean":
-		typed = attr(cell, "boolean-value")
+		v = truth
 	}
-	var text strings.Builder
-	paragraphs := 0
-	depth := 1
-	for depth > 0 {
-		tok, err := dec.Token()
-		if err != nil {
-			return "", err
-		}
-		switch x := tok.(type) {
-		case xml.StartElement:
-			depth++
-			switch x.Name.Local {
-			case "p":
-				if paragraphs > 0 {
-					text.WriteByte('\n')
-				}
-				paragraphs++
-			case "s":
-				n := repeatCount(x, "c")
-				text.WriteString(strings.Repeat(" ", n))
-			case "tab":
-				text.WriteByte('\t')
-			case "line-break":
-				text.WriteByte('\n')
-			}
-		case xml.CharData:
-			text.Write(x)
-		case xml.EndElement:
-			depth--
-		}
+	if len(v) == 0 {
+		v = text
 	}
-	if typed != "" {
-		return typed, nil
+	n := min(odsCount(repeat), maxColumns-(len(cells)-start)-gap)
+	if len(v) == 0 {
+		return cells, gap + n
 	}
-	return text.String(), nil
+	for ; gap > 0 && n > 0; gap-- {
+		cells = append(cells, "")
+	}
+	s := string(v)
+	for ; n > 0; n-- {
+		cells = append(cells, s)
+	}
+	return cells, gap
 }
 
-func attr(se xml.StartElement, local string) string {
-	for _, a := range se.Attr {
-		if a.Name.Local == local {
-			return a.Value
-		}
-	}
-	return ""
-}
-
-func repeatCount(se xml.StartElement, local string) int {
-	if n, err := strconv.Atoi(attr(se, local)); err == nil && n > 1 {
+func odsCount(v []byte) int {
+	if n, err := strconv.Atoi(string(v)); err == nil && n > 1 {
 		return n
 	}
 	return 1

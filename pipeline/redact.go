@@ -349,6 +349,9 @@ func maskNumbers(s string, kinds RedactKind, country string, n *[4]int) string {
 	var b strings.Builder
 	last := 0
 	for i := 0; i < len(s); i++ {
+		if c := s[i]; !isDigit(c) && c != '+' && c != '(' {
+			continue // no run starts here
+		}
 		r, ok := scanNumber(s, i)
 		if !ok {
 			if r.end > i {

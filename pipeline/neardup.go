@@ -3,6 +3,7 @@ package pipeline
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
@@ -20,7 +21,6 @@ type NearDupOptions struct {
 // pipelines that dedupe against each other.
 type NearIndex struct {
 	bands, rows, shingle int
-	seeds, mults         []uint64
 	tables               [][]atomic.Uint64
 	mask                 uint64
 	evicted              atomic.Int64
@@ -43,12 +43,6 @@ func NewNearIndex(o NearDupOptions) (*NearIndex, error) {
 		slots *= 2
 	}
 	ix := &NearIndex{bands: bands, rows: rows, shingle: o.Shingle, mask: slots - 1, sizeMB: o.MemoryMB}
-	seed := uint64(0x9E3779B97F4A7C15)
-	for i := 0; i < bands*rows; i++ {
-		seed = mix64(seed + 0x9E3779B97F4A7C15)
-		ix.seeds = append(ix.seeds, seed)
-		ix.mults = append(ix.mults, mix64(seed^0xD6E8FEB86659FD93)|1)
-	}
 	ix.tables = make([][]atomic.Uint64, bands)
 	for b := range ix.tables {
 		ix.tables[b] = make([]atomic.Uint64, slots)
@@ -117,47 +111,46 @@ func (ix *NearIndex) seenSig(sig []uint64) bool {
 }
 
 func (ix *NearIndex) signature(text string) ([]uint64, bool) {
+	const prime = 1099511628211
 	k := ix.shingle
-	window := make([]uint64, 0, k)
-	sig := make([]uint64, len(ix.seeds))
-	for i := range sig {
-		sig[i] = math.MaxUint64
+	leaving := uint64(1)
+	for range k {
+		leaving *= prime
 	}
-	words, shingles := 0, 0
-	add := func() {
-		h := hashSeed
-		for _, w := range window {
-			h = (h ^ w) * 1099511628211
-		}
-		x := mix64(h)
-		for i, s := range ix.seeds {
-			if v := (x ^ s) * ix.mults[i]; v < sig[i] {
-				sig[i] = v
-			}
-		}
-		shingles++
-	}
-	var w uint64
+	recent := make([]uint64, k)
+	shingles := make([]uint64, 0, len(text)/6)
+	words, slot := 0, 0
+	var w, h uint64
 	inWord := false
 	for i := 0; i <= len(text); {
-		r, size := rune(0), 1
+		r, size, word := rune(0), 1, false
 		if i < len(text) {
-			r, size = utf8.DecodeRuneInString(text[i:])
+			if c := text[i]; c < utf8.RuneSelf {
+				if c >= 'A' && c <= 'Z' {
+					c |= 0x20
+				}
+				r, word = rune(c), c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+			} else {
+				r, size = utf8.DecodeRuneInString(text[i:])
+				word = unicode.IsLetter(r) || unicode.IsDigit(r)
+				r = unicode.ToLower(r)
+			}
 		}
-		if i < len(text) && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+		if word {
 			if !inWord {
 				w, inWord = hashSeed, true
 			}
-			w = (w ^ uint64(unicode.ToLower(r))) * 1099511628211
+			w = (w ^ uint64(r)) * prime
 		} else if inWord {
 			inWord = false
-			words++
-			if len(window) == k {
-				copy(window, window[1:])
-				window = window[:k-1]
+			// rolling hash of the last k words: the oldest drops out as the new one comes in
+			h = h*prime - recent[slot]*leaving + w
+			recent[slot] = w
+			if slot++; slot == k {
+				slot = 0
 			}
-			if window = append(window, w); len(window) == k {
-				add()
+			if words++; words >= k {
+				shingles = append(shingles, h)
 			}
 		}
 		i += size
@@ -165,8 +158,28 @@ func (ix *NearIndex) signature(text string) ([]uint64, bool) {
 	if words == 0 {
 		return nil, false
 	}
-	if shingles == 0 {
-		add()
+	if words < k {
+		shingles = append(shingles, h)
+	}
+	n := uint64(ix.bands * ix.rows)
+	sig := make([]uint64, n)
+	for i := range sig {
+		sig[i] = math.MaxUint64
+	}
+	// Fast similarity sketching (Dahlgaard, Knudsen, Thorup 2017): a later round only wins a bin no earlier round reached.
+	for round, empty := uint64(0), n; empty > 0; round++ {
+		for _, h := range shingles {
+			bin, v := bits.Mul64(mix64(h+round*0x9E3779B97F4A7C15), n)
+			if round >= n {
+				bin = round - n // from here on each round fills one bin, so the loop ends
+			}
+			if v = round<<55 | v>>9; v < sig[bin] { // bit 63 stays clear, so no value looks like an empty bin
+				if sig[bin] == math.MaxUint64 {
+					empty--
+				}
+				sig[bin] = v
+			}
+		}
 	}
 	return sig, true
 }

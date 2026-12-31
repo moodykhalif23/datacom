@@ -1,6 +1,6 @@
 # datacom for Python
 
-Clean, profile and query messy data files, and prepare text for AI training, from Python. The package bundles the datacom binary for your platform, so there is nothing else to install and the results match the command line exactly.
+Clean text corpora for LLM training, and messy CSV, Excel, JSON and Parquet files, from Python. The package bundles the datacom binary for your platform, so there is nothing else to install and the results match the command line exactly.
 
 ```sh
 pip install datacom
@@ -44,6 +44,37 @@ for rule in manifest["rules"]:
 - `redact` masks emails, phone numbers, ID numbers and card numbers.
 
 Sources can be local paths, URLs, `s3://`, `gs://` or `hf://datasets/...`, with globs. Credentials come from the usual places: `AWS_*` variables or `~/.aws/credentials`, `GOOGLE_OAUTH_ACCESS_TOKEN`, and `HF_TOKEN`.
+
+## Rows in Python
+
+```python
+for row in datacom.rows("crawl/*.jsonl.gz", text="body", quality="default", near_dupes=0.8):
+    train(row["body"])
+```
+
+`rows` hands you each cleaned row as a dict while datacom is still reading. Nothing is written to disk, so the source can be bigger than memory. Break out of the loop and datacom stops with you. If it fails part-way you keep the rows you already got, and the loop ends with `DatacomError`. Pass `command="query"` to filter or group in place of cleaning.
+
+## Hugging Face datasets
+
+```python
+import datasets, datacom
+
+ds = datasets.load_dataset("user/corpus", split="train")
+clean = datacom.clean_dataset(ds, text="text", near_dupes=0.8, redact="all")
+```
+
+`clean_dataset` gives back a new `Dataset` held in memory. Columns return with the types datacom writes, so an `id` column of digit strings comes back as integers. A nested column comes back as JSON text, one column per leaf field.
+
+When the corpus does not fit in memory, read it from the Hub and stream the result:
+
+```python
+stream = datasets.IterableDataset.from_generator(
+    datacom.rows,
+    gen_kwargs={"source": "hf://datasets/user/corpus/data/*.jsonl.gz", "text": "text", "near_dupes": 0.8},
+)
+```
+
+A Parquet file on the Hub is downloaded whole before its first row comes out.
 
 ## Options
 

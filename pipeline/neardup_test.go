@@ -74,6 +74,52 @@ func TestNearDupAccuracy(t *testing.T) {
 	}
 }
 
+func jaccard(a, b []string, k int) float64 {
+	shingles := func(words []string) map[string]bool {
+		set := map[string]bool{}
+		for i := 0; i == 0 || i+k <= len(words); i++ {
+			set[strings.Join(words[i:min(i+k, len(words))], " ")] = true
+		}
+		return set
+	}
+	sa, sb := shingles(a), shingles(b)
+	both := 0
+	for s := range sa {
+		if sb[s] {
+			both++
+		}
+	}
+	return float64(both) / float64(len(sa)+len(sb)-both)
+}
+
+func TestSignatureTracksJaccard(t *testing.T) {
+	for _, threshold := range []float64{0.5, 0.8} {
+		ix, _ := NewNearIndex(NearDupOptions{Threshold: threshold, MemoryMB: 1})
+		for _, words := range []int{3, 6, 14, 40, 400, 3000} {
+			r := rand.New(rand.NewSource(int64(words)))
+			var want, got, off float64
+			const pairs = 300
+			for range pairs {
+				a := randomDoc(r, words)
+				b := strings.Fields(edit(r, a, r.Intn(words/4+2)))
+				sa, _ := ix.signature(strings.Join(a, " "))
+				sb, _ := ix.signature(strings.Join(b, " "))
+				same := 0
+				for i := range sa {
+					if sa[i] == sb[i] {
+						same++
+					}
+				}
+				j, est := jaccard(a, b, 5), float64(same)/float64(len(sa))
+				want, got, off = want+j, got+est, off+math.Abs(est-j)
+			}
+			if bias, spread := math.Abs(got-want)/pairs, off/pairs; bias > 0.01 || spread > 0.05 {
+				t.Errorf("threshold %g, %d words: estimates are off by %.3f on average and %.3f for a typical pair", threshold, words, bias, spread)
+			}
+		}
+	}
+}
+
 func TestNearDupMemoryBudget(t *testing.T) {
 	mon := NewMonitor()
 	ix, _ := NewNearIndex(NearDupOptions{Threshold: 0.8, MemoryMB: 1})

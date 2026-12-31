@@ -1,15 +1,66 @@
 <p align="center"><img src="datacom.png" alt="datacom" width="640"></p>
 
-<p align="center">A small, fast Go tool that turns large, messy data into clean, readable data.</p>
+<p align="center">A small, fast tool that cleans messy data files: text corpora for LLM training, and CSV and Excel exports for everything else. One binary, from Python or the shell.</p>
+
+## Training text
+
+```sh
+pip install datacom
+```
+
+```python
+import datacom
+
+run = datacom.clean(
+    "hf://datasets/wikimedia/wikipedia/20231101.simple/*.parquet",
+    "clean.parquet",
+    text="text",        # repair garbled characters, strip HTML, normalize Unicode
+    quality="default",  # drop low-quality documents by the Gopher rules
+    near_dupes=0.8,     # drop near-duplicates, in a fixed 256 MB
+    redact="all",       # mask emails, phone numbers, ID and card numbers
+)
+print(run["rows_in"], "rows in,", run["rows_out"], "out")
+
+for doc in datacom.rows("crawl/*.jsonl.gz", text="body", near_dupes=0.8):
+    ...  # cleaned rows as dicts, nothing written to disk
+```
+
+The command line takes the same options: `datacom clean crawl.jsonl.gz -text body -quality default -near-dupes 0.8 -redact all -o clean.parquet`.
+
+How long it takes on 241,787 Simple English Wikipedia articles, 301 MB of JSON Lines, with an 8-thread laptop:
+
+| `datacom clean` with | time |
+|---|---:|
+| `-text` | 3.4 s |
+| `-text -quality default` | 4.3 s |
+| `-text -near-dupes 0.8` | 4.0 s |
+| all three, `-dedupe` and `-redact all` | 5.8 s |
+
+For each second of CPU, `-text` gets through 13 MB of articles. ftfy's `fix_text` got through 1.3 MB on the same machine. With near-duplicates on, datacom manages 9.6 MB and datasketch's MinHash LSH 1.3 MB. The jobs overlap without being the same, and [docs/benchmarks.md](docs/benchmarks.md) says where they differ. `tools/bench-text.sh` runs it again on your machine.
+
+## CSV, Excel and other exports
 
 <p align="center"><img src="docs/demo.gif" alt="datacom cleaning and querying a messy CSV in a terminal" width="880"></p>
 
 <p align="center"><img src="docs/demo.svg" alt="A messy CSV export going in; clean, typed rows and a report of every change coming out" width="800"></p>
 
+```sh
+datacom clean export.xlsx -snake -dedupe -fold-case -phone 254 -monitor -o clean.csv
+```
+
+That one command tidies the headers, reads `"1,250.00"`, `KES 3400` and `(500)` as numbers, settles mixed date formats into one, empties `NULL` and `n/a`, and drops rows that repeat. `-monitor` lists what it changed and the values it left alone. It takes CSV, TSV, Excel, OpenDocument, JSON, XML, Parquet and Avro, from a file, a pipe or a URL. In Python the same run is `datacom.clean("export.xlsx", "clean.csv", snake=True, dedupe=True, fold_case=True, phone=254)`.
+
+A million messy rows of CSV, 113 MB, clean in 1.2 s holding 42 MB. The same rows as one Excel sheet take 3.3 s and 27 MB, and 200,000 of them take 0.9 s, where pandas with openpyxl needs 55 s to load them. qsv and DuckDB parse plain CSV faster than datacom does, and neither cleans it in one command. [docs/benchmarks.md](docs/benchmarks.md) has every table.
+
+## Documentation
+
 - [Architecture diagrams and command flow](docs/architecture.md)
 - [What `clean` changes, with examples, and how to turn each change off](docs/normalization.md)
 - [Running it where the output has to be defended: verified installs, logs, reconciliation](docs/operations.md)
-- [Benchmarks against qsv, Miller, csvtk, DuckDB, csvkit and xsv, and how to reproduce them](docs/benchmarks.md)
+- [Benchmarks against qsv, Miller, csvtk, DuckDB, csvkit, xsv, pandas, ftfy and datasketch, and how to reproduce them](docs/benchmarks.md)
+
+## What it does
+
 - **Streams everything.** Files larger than RAM are fine. Only `-sort` and the `table` / `md` views buffer rows; `-dedupe` keeps one 8-byte hash per distinct row.
 - **Reads** CSV with any delimiter (comma, semicolon, tab, pipe), TSV, JSON arrays, NDJSON, XML, Excel (`.xlsx`) and OpenDocument (`.ods`) spreadsheets one sheet at a time, Parquet and Avro; plain, gzip, zstd or inside a zip; UTF-8, UTF-16 or Latin-1 XML; from a file, stdin or an http(s) URL. Format and delimiter are auto-detected.
 - **Writes** CSV, TSV, JSON, NDJSON, XML, Excel, OpenDocument, Parquet, Avro, an HTML table, SQL (`CREATE TABLE` plus `INSERT`s typed from the data), Markdown or an aligned terminal table, gzip- or zstd-compressed when the output name ends in `.gz` or `.zst`.
@@ -22,7 +73,7 @@
 - **Masks personal data.** `-redact` replaces emails, phone numbers, ID numbers and card numbers with `[EMAIL]`, `[PHONE]`, `[ID]` and `[CARD]`, and `profile` warns about columns that hold them.
 - **Records every run.** `-manifest run.json` writes the SHA-256 of every input and output, every rule applied and how many rows or values each one dropped or changed.
 - **Scales out.** Sources can be globs over local folders, `s3://`, `gs://` and `hf://datasets/...`; `-o out/` writes one part per source on all cores, deduplicated across parts.
-- **Works from Python.** `pip install datacom` bundles the binary and returns profiles and manifests as dicts.
+- **Works from Python.** `pip install datacom` bundles the binary. Profiles and manifests come back as dicts, `rows` streams cleaned rows, and `clean_dataset` takes a Hugging Face `Dataset`.
 - **Profiles** any dataset in one readable report: types, missing values, distinct counts, min / max / mean, top values, and data-quality issues. The duplicate count covers the first million rows and says so when the file is longer; `clean -dedupe` counts them all.
 
 ## Install
@@ -211,7 +262,7 @@ manifest = datacom.clean("raw.csv", "clean.parquet", snake=True, dedupe=True, re
 print(manifest["rows_out"], manifest["outputs"][0]["sha256"])
 ```
 
-`profile` returns the report as a dict, and `clean`, `query` and `convert` return the run manifest. Every flag is a keyword argument. See [python/README.md](python/README.md). The wheels are built by `tools/wheels.py`, which needs only Go and the Python standard library, and published by the release workflow through PyPI trusted publishing.
+`profile` returns the report as a dict, and `clean`, `query` and `convert` return the run manifest. `rows` yields cleaned rows as dicts while datacom runs, and `clean_dataset` takes a Hugging Face `Dataset` and returns a cleaned one. Every flag is a keyword argument. See [python/README.md](python/README.md). The wheels are built by `tools/wheels.py`, which needs only Go and the Python standard library, and published by the release workflow through PyPI trusted publishing.
 
 ## Performance and stress testing
 

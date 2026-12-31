@@ -64,7 +64,7 @@ def build(version, target, out):
             "Metadata-Version: 2.1",
             "Name: datacom",
             f"Version: {version}",
-            "Summary: Clean, profile and query messy CSV, JSON, Excel and Parquet files; mask personal data and dedupe text for AI training",
+            "Summary: Clean text for LLM training (quality filters, near-duplicates, personal data) and messy CSV, Excel, JSON and Parquet files, with one fast binary",
             "Home-page: https://github.com/moodykhalif23/datacom",
             "Project-URL: Source, https://github.com/moodykhalif23/datacom",
             "License: MIT",
