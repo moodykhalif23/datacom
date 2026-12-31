@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: in `datacom ui` the Download button ran off the right edge of narrower windows, and of any window when the file name was long. It now drops to its own line, and a name too long for that line is shortened on the button.
+
 ## v0.3.0
 
 - Faster JSON Lines: NDJSON input is cut between top-level values and decoded on every core, as CSV already was, and JSON output no longer runs a regular expression on each value. On a 301 MB dump of Simple English Wikipedia (241,787 articles) on the 8-thread benchmark laptop, NDJSON to NDJSON went from 4.4 s to 1.6 s, and 1M CSV rows to NDJSON from 2.5 s to 0.94 s. A streaming NDJSON run now holds about 60 MB, up from 25 MB.

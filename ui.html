@@ -188,7 +188,9 @@ details[open] summary { margin-bottom: 8px; }
 
 /* results */
 .result { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 16px; }
-.rhead { display: flex; align-items: center; gap: 12px; }
+.rhead { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 12px; }
+#download { max-width: 100%; }
+#downloadLabel { overflow: hidden; text-overflow: ellipsis; line-height: 1.5; }
 .rhead h2 { font: 600 15px/22px var(--sans); }
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 8px; border-radius: var(--r-sm); font-size: 12px; line-height: 17px; white-space: nowrap; }
 .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
